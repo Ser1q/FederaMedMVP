@@ -1,159 +1,107 @@
-# FederaMed MVP: Dataset and Training Summary
+# FederaMed MVP: federated vs centralized pneumonia classification on RSNA chest X-rays
 
-This repository currently contains two main experiment tracks:
+This repository compares federated training (FedAvg) with centralized training of a ResNet18 pneumonia classifier on the RSNA Pneumonia Detection Challenge chest X-rays. Three simulated clinics each train on their own share of the data, and a server averages their weights. The work was done as a research assistant in Prof. Adnan Yazici's group at Nazarbayev University.
 
-- `V0_rsna`: centralized baseline training on RSNA pneumonia chest X-rays
-- `V0_MNIST`: prototype federated learning (FedAvg) on ChestMNIST-like data (`medmnist`)
+## Result
 
-## Datasets
+Both runs use the same 25,014 patients (one image each), the same stratified 80/20 split (`random_state=42`) and the same test set of 5,003 patients.
 
-### 1) RSNA Pneumonia Detection Dataset (`V0_rsna/rsna-pneumonia-dataset`)
+| Run | Accuracy | ROC-AUC |
+|---|---:|---:|
+| Federated, FedAvg, 3 clients, final round (round 5) | 0.841 | 0.874 |
+| Centralized, best epoch | 0.834 | 0.867 |
+| Centralized, final epoch (epoch 5) | 0.825 | 0.846 |
 
-- Modality: chest X-ray DICOM images (`.dcm`)
-- Training images: `stage_2_train_images`
-- Labels: `stage_2_train_labels.csv`
-- Metadata/sample files: `stage_2_detailed_class_info.csv`, `stage_2_sample_submission.csv`
+Federated training matched centralized training on this data. The federated figure is the final round. The centralized figures show both the best epoch and the final epoch, so the comparison does not favor the federated run.
 
-How labels are prepared in code:
+Per-round and per-epoch numbers are listed under [Full training logs](#full-training-logs).
 
-- Rows are grouped by `patientId`
-- Final patient label is `Target=max`, which merges multiple bounding box annotations into one binary label per patient
-- Patients with missing image files are removed before training
+## Setup
 
-### 2) ChestMNIST (via `medmnist`) in `V0_MNIST/mnist_test.py`
-
-- Loaded with `data_flag = 'chestmnist'`
-- Train/test splits are downloaded through `medmnist`
-- Multi-label targets are converted to binary with:
-	- `y = (y.sum(dim=1) > 0).long()`
-	- This means at least one positive condition becomes class `1`, otherwise class `0`
-
-## Model
-
-- Backbone: `ResNet18` (`torchvision.models.resnet18`) initialized with ImageNet weights (`IMAGENET1K_V1`)
-- Classifier head: final fully connected layer replaced with a 2-class output (`pneumonia` vs `non-pneumonia`)
-- Device: Apple MPS when available, otherwise CPU
-
-## Data Pipeline
-
-- Images: DICOM files from `V0_rsna/rsna-pneumonia-dataset/stage_2_train_images`
-- Labels: `V0_rsna/rsna-pneumonia-dataset/stage_2_train_labels.csv`
-- Label preprocessing: grouped by `patientId` and `Target=max` to merge multiple annotations per patient
-- Missing-file filtering: only patients with corresponding `.dcm` files are kept
-- Train/test split: 80/20 with stratification (`random_state=42`)
-
-## Input Preprocessing
-
-- DICOM pixel array loaded with `pydicom`
-- Converted to RGB PIL image
-- Transforms:
-	- Resize to `224x224`
-	- Normalize with ImageNet mean/std
-
-## Training Setup
-
-- Loss: `CrossEntropyLoss`
-- Optimizer: `Adam` with learning rate `1e-4`
-- Batch size: `16`
-- Epochs: `5`
-- Evaluation metrics: Accuracy and ROC-AUC (class-1 probability)
-
-## Reported Results
-
-### Centralized RSNA (`V0_rsna/train_rsna_centralized.py`)
-
-From the script output:
-
-- Epoch 1: Loss `0.4001`, Acc `0.8337`, ROC-AUC `0.8655`
-- Epoch 2: Loss `0.3567`, Acc `0.8223`, ROC-AUC `0.8673`
-- Epoch 3: Loss `0.3208`, Acc `0.8319`, ROC-AUC `0.8648`
-- Epoch 4: Loss `0.2688`, Acc `0.8181`, ROC-AUC `0.8458`
-- Epoch 5: Loss `0.1794`, Acc `0.8245`, ROC-AUC `0.8463`
-
-### Decentralized RSNA FedAvg (`V0_rsna/train_rsna_decentralized.py`)
-
-From the script output:
-
-- Client 1: samples `6671`, positives `1537`
-- Client 2: samples `6670`, positives `1536`
-- Client 3: samples `6670`, positives `1536`
-
-- Round 1: Local Loss `0.4282`, Acc `0.8227`, ROC-AUC `0.8563`
-- Round 2: Local Loss `0.3912`, Acc `0.8175`, ROC-AUC `0.8641`
-- Round 3: Local Loss `0.3730`, Acc `0.8357`, ROC-AUC `0.8683`
-- Round 4: Local Loss `0.3485`, Acc `0.8415`, ROC-AUC `0.8758`
-- Round 5: Local Loss `0.3173`, Acc `0.8409`, ROC-AUC `0.8737`
-
-## Centralized vs Decentralized Comparison (RSNA)
-
-| Metric | Centralized (Epoch 5) | Decentralized (Round 5) | Delta (Decentralized - Centralized) |
-|---|---:|---:|---:|
-| Accuracy | 0.8245 | 0.8409 | +0.0164 |
-| ROC-AUC | 0.8463 | 0.8737 | +0.0274 |
-
-Best observed values during training:
-
-| Metric | Best Centralized | Best Decentralized | Delta |
-|---|---:|---:|---:|
-| Accuracy | 0.8337 | 0.8415 | +0.0078 |
-| ROC-AUC | 0.8673 | 0.8758 | +0.0085 |
-
-Interpretation:
-
-- In this setup, decentralized FedAvg achieved higher final and best test performance than the centralized baseline.
-- The gain is more pronounced on ROC-AUC, indicating better ranking/separation of positive vs negative cases.
-
-## Saved Weights
-
-- Output checkpoint: `V0_rsna/rsna_resnet18_centralized.pth`
-
-This model serves as the centralized baseline before applying federated approaches to medical imaging data.
-
-## Federated Learning Architecture Applied
-
-The federated learning pipeline is implemented in `V0_MNIST/mnist_test.py` as a proof-of-concept using FedAvg.
-
-### Components
-
-- Global model: `SimpleCNN`
-- Clients: 3 simulated hospitals (`hospital_a`, `hospital_b`, `hospital_c`)
-- Client data partitioning: training data is split into 3 non-overlapping subsets via `random_split`
-- Local training: each client trains a local copy of the global model with Adam + CrossEntropy
-- Aggregation: server performs parameter-wise averaging (`average_weights`) across client model weights
-- Communication rounds: 5 federated rounds
-- Evaluation: global model accuracy on the shared test set after each round
-
-### FedAvg Flow in This Repo
-
-1. Initialize a global model on the server.
-2. Broadcast global weights to each client (copy of the model).
-3. Train each client locally for 1 epoch.
-4. Send local model weights back to the server.
-5. Average weights to form updated global weights.
-6. Evaluate global model and repeat for the next round.
-
-## Current Status
-
-- RSNA track: centralized baseline and decentralized FedAvg example are both implemented
-- FL track: implemented on both ChestMNIST prototype and RSNA partitioned training
-- Next step: run repeated seeds and non-IID client splits to measure robustness of the observed gains
-
-Update: an RSNA decentralized/federated example is now available in `V0_rsna/train_rsna_decentralized.py`.
-
-## Run RSNA Decentralized Example
-
-From the project root:
+Python 3.10 or later.
 
 ```bash
-python3 V0_rsna/train_rsna_decentralized.py
+git clone https://github.com/Ser1q/FederaMedMVP.git
+cd FederaMedMVP
+pip install -r requirements.txt torchvision
 ```
 
-Optional parameters:
+The scripts use Apple MPS when it is available and the CPU otherwise.
 
-- `--num_clients` (default: `3`)
-- `--rounds` (default: `5`)
-- `--local_epochs` (default: `1`)
-- `--batch_size` (default: `16`)
-- `--lr` (default: `1e-4`)
+## Data
 
-This script uses weighted FedAvg aggregation across clients and saves the final model to `V0_rsna/rsna_resnet18_decentralized.pth`.
+The data is the [RSNA Pneumonia Detection Challenge](https://www.kaggle.com/competitions/rsna-pneumonia-detection-challenge) on Kaggle. It needs a Kaggle account and acceptance of the competition rules, so it is not included here.
+
+Download `stage_2_train_images/` and `stage_2_train_labels.csv` and place them in:
+
+```
+V0_rsna/rsna-pneumonia-dataset/
+  stage_2_train_images/
+  stage_2_train_labels.csv
+```
+
+Labels are grouped by `patientId` with `Target = max`, so a patient with any pneumonia box is class 1. Patients without a local `.dcm` file are dropped. The reported run kept 25,014 patients.
+
+## How to run
+
+Centralized baseline (run it from inside `V0_rsna/`, because it reads the data with relative paths):
+
+```bash
+cd V0_rsna
+python train_rsna_centralized.py
+```
+
+Federated run with FedAvg:
+
+```bash
+python V0_rsna/train_rsna_decentralized.py --num_clients 3 --rounds 5 --local_epochs 1
+```
+
+Both scripts print accuracy and ROC-AUC on the test set after every epoch or round and save the weights to `V0_rsna/*.pth`.
+
+## Setup details
+
+| Setting | Value |
+|---|---|
+| Model | ResNet18, ImageNet weights, 2-class head |
+| Input | DICOM to RGB, resized to 224x224, ImageNet normalization |
+| Optimizer | Adam, learning rate 1e-4, batch size 16 |
+| Centralized | 5 epochs |
+| Federated | 3 clients, 5 rounds, 1 local epoch per round, aggregation weighted by client sample count |
+| Client split | stratified by label, about 6,670 patients and 1,536 positives per client |
+
+## Limitations
+
+- One run with one seed. No confidence intervals yet.
+- The client split is stratified and close to IID. Real clinics differ in scanners and patients, so this setup is the easy case for federated learning.
+- Clients are simulated in one process. No network or privacy mechanism is modelled.
+
+## Repository layout
+
+```
+V0_rsna/train_rsna_centralized.py    centralized ResNet18 baseline
+V0_rsna/train_rsna_decentralized.py  FedAvg across simulated clinics
+V0_MNIST/                            first FedAvg prototype on ChestMNIST (medmnist)
+```
+
+## Full training logs
+
+Centralized:
+
+| Epoch | Loss | Accuracy | ROC-AUC |
+|---|---:|---:|---:|
+| 1 | 0.4001 | 0.8337 | 0.8655 |
+| 2 | 0.3567 | 0.8223 | 0.8673 |
+| 3 | 0.3208 | 0.8319 | 0.8648 |
+| 4 | 0.2688 | 0.8181 | 0.8458 |
+| 5 | 0.1794 | 0.8245 | 0.8463 |
+
+Federated (client sample counts 6,671, 6,670 and 6,670):
+
+| Round | Local loss | Accuracy | ROC-AUC |
+|---|---:|---:|---:|
+| 1 | 0.4282 | 0.8227 | 0.8563 |
+| 2 | 0.3912 | 0.8175 | 0.8641 |
+| 3 | 0.3730 | 0.8357 | 0.8683 |
+| 4 | 0.3485 | 0.8415 | 0.8758 |
+| 5 | 0.3173 | 0.8409 | 0.8737 |
